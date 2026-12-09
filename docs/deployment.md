@@ -120,8 +120,32 @@ cd ~/cloudmonitor-app
 ```
 
 Create `config.yaml` in this directory. It must contain the Telegram
-token, chat ID, and the list of targets. See `config.example.yaml`
-for the format.
+token, chat ID, the list of targets, and optionally the metrics
+monitoring configuration. See `config.example.yaml` for the format.
+
+Example `config.yaml` with metrics monitoring:
+```yaml
+check_interval_seconds: 30
+request_timeout_seconds: 5
+
+telegram:
+  enabled: true
+  bot_token: "YOUR_BOT_TOKEN"
+  chat_id: "123456789"
+
+# Optional: Prometheus metrics monitoring for 5xx error rates
+metrics:
+  enabled: true
+  url: "http://localhost:9090/metrics"
+  threshold_count: 10
+  alert_cooldown_seconds: 300
+
+targets:
+  - name: "Example"
+    url: "https://example.com"
+  - name: "Google"
+    url: "https://google.com"
+```
 
 ## 8. Test manually
 

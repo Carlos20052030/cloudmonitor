@@ -80,3 +80,31 @@ current tests use `httptest`, which is good, but the full loop
 V1 is feature-complete for local use. V2 candidates: Prometheus metrics,
 a web dashboard, additional alert channels, and Postgres support. See
 `roadmap.md` for the full list.
+
+---
+
+### Addendum: Prometheus 5xx Metrics Enhancement (Post-V1)
+
+After the initial V1 release, an optional Prometheus metrics monitoring
+feature was implemented to watch 5xx error rates from reverse proxy
+`/metrics` endpoints (Nginx, Traefik, Caddy, etc.).
+
+**What was added:**
+- New `internal/metrics` package with `MetricsChecker`
+- Prometheus text-format parser for 5xx counters
+- Delta calculation with counter-reset handling (prevents false positives on service restarts)
+- Threshold-based alerting with configurable cooldown
+- Recovery notifications when error rates normalize
+- Config schema extension (`metrics` section in `config.yaml`)
+- 12 unit tests covering parsing, deltas, resets, thresholds, cooldown, recovery
+- Integration in `main.go` running in a separate goroutine
+
+**What worked well:**
+- Reusing existing `domain.Result`, `Store`, and `Notifier` interfaces meant zero schema changes and minimal wiring
+- The same anti-spam pattern (in-memory map with cooldown) applied cleanly
+- Counter reset handling was straightforward with the delta approach
+
+**What could be improved:**
+- `threshold_percent` is reserved but not implemented (needs total request counter)
+- Parser heuristics for 5xx detection could be made more configurable
+- Integration test with a real Prometheus endpoint would increase confidence

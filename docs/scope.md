@@ -14,7 +14,7 @@ handful of HTTP endpoints and get a real alert when one of them flips.
 Watch a list of HTTP targets on a fixed interval, record every result, and
 send a Telegram message when a target changes state (UP → DOWN or DOWN → UP).
 
-## In Scope (V1)
+## In Scope (V1 + Enhancements)
 
 - Check multiple HTTP targets in parallel using goroutines
 - Configurable interval and request timeout via `config.yaml`
@@ -24,8 +24,18 @@ send a Telegram message when a target changes state (UP → DOWN or DOWN → UP)
 - Graceful shutdown on SIGINT / SIGTERM
 - Structured logging to stdout with `log/slog`
 - Run as a single binary under systemd on a Linux VPS
-- Tests for `checker`, `storage`, and `scheduler`
-- A `Makefile` with `run`, `build`, `test`, `lint`, and `tidy`
+- Tests for `checker`, `metrics`, `storage`, `notifier`, and `scheduler`
+- A `Makefile` with `run`, `build`, `test`, `lint`, `tidy`, and `clean`
+
+### Enhancement (Post-V1): Prometheus 5xx Metrics Monitoring
+
+- Optional monitoring of Prometheus `/metrics` endpoints for 5xx error rates
+- Configurable threshold for 5xx error count delta per interval
+- Counter reset handling (service restarts) to prevent false positives
+- Anti-spam cooldown between alerts
+- Recovery notifications when errors normalize
+- Reuses existing `domain.Result`, `Store`, and `Notifier` interfaces
+- No schema changes required
 
 ## Out of Scope (V1)
 

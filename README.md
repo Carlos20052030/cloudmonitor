@@ -4,20 +4,23 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Status](https://img.shields.io/badge/status-live-brightgreen)
 
-**A production-ready uptime monitor for HTTP endpoints, built with Go.**
+**A production-ready uptime monitor for HTTP endpoints and Prometheus metrics, built with Go.**
 
 ## The Problem
 
 Downtime is expensive. You need to know the second your service goes offline, but you also don't want to be spammed with alerts every 30 seconds just because a network blip happened.
 
-CloudMonitor solves this. It checks your endpoints on a schedule in parallel, measures latency, stores the history in SQLite, and sends a Telegram alert **only when the state changes** (from UP to DOWN, or DOWN to UP).
+CloudMonitor solves this. It checks your HTTP endpoints on a schedule in parallel, measures latency, stores the history in SQLite, and sends a Telegram alert **only when the state changes** (from UP to DOWN, or DOWN to UP).
+
+It can also monitor **5xx error rates from Prometheus `/metrics` endpoints** (e.g., a reverse proxy like Nginx, Traefik, or Caddy), alerting when error counts exceed a threshold, with built-in counter-reset handling and cooldown logic.
 
 It runs 24/7 on a Linux VPS with zero external dependencies.
 
 ## Features
 
 - **Parallel HTTP Checks:** Built with goroutines for speed and efficiency.
-- **Smart Alerting:** Telegram notifications are sent *only* on state transitions (anti-spam).
+- **Prometheus 5xx Monitoring (Optional):** Fetch and parse `/metrics` endpoints, calculate 5xx error deltas, alert on thresholds, handle counter resets on service restarts, and respect cooldown periods.
+- **Smart Alerting:** Telegram notifications are sent *only* on state transitions (anti-spam) for both HTTP checks and metrics alerts.
 - **Persistent History:** SQLite storage with indexed queries for uptime history and latency tracking.
 - **Zero Framework:** Pure standard library `net/http`, `database/sql`, and `log/slog`.
 - **Graceful Shutdown:** In-flight checks finish before the process exits (handles `SIGINT`/`SIGTERM`).
@@ -47,12 +50,39 @@ cp config.example.yaml config.yaml
 
 ### 2. Edit the Config
 List the URLs you want to monitor in `config.yaml`:
+
+**Basic HTTP monitoring:**
 ```yaml
 check_interval_seconds: 30
 request_timeout_seconds: 5
 
 telegram:
   enabled: false # Change to true if you set up a bot
+
+targets:
+  - name: "Example"
+    url: "https://example.com"
+  - name: "Google"
+    url: "https://google.com"
+```
+
+**With optional 5xx metrics monitoring (e.g., for a reverse proxy):**
+```yaml
+check_interval_seconds: 30
+request_timeout_seconds: 5
+
+telegram:
+  enabled: true
+  bot_token: "YOUR_BOT_TOKEN"
+  chat_id: "123456789"
+
+# Optional: Prometheus metrics monitoring for 5xx error rates
+metrics:
+  enabled: true
+  url: "http://localhost:9090/metrics"  # Your reverse proxy /metrics endpoint
+  threshold_count: 10                    # Alert when 5xx delta exceeds this
+  # threshold_percent: 5.0              # Optional: percentage threshold (future)
+  alert_cooldown_seconds: 300            # Anti-spam cooldown between alerts
 
 targets:
   - name: "Example"
@@ -91,6 +121,7 @@ cmd/monitor/        entry point and dependency wiring
 internal/domain/    shared types (Target, Result, Status)
 internal/config/    YAML config loader
 internal/checker/   HTTP checks with goroutines
+internal/metrics/   Prometheus metrics 5xx monitoring
 internal/storage/   SQLite persistence
 internal/scheduler/ periodic check runner
 internal/notifier/  Telegram alerts with anti-spam

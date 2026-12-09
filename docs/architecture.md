@@ -1,14 +1,17 @@
-> **Note:** This document describes the **target architecture for V1**.
-> For what is currently implemented, see the **Status** section in
-> [README.md](../README.md).
+> **Note:** This document describes the **current architecture (V1 + metrics)**.
+> For the original V1 target architecture, see git history.
 
-# Architecture — CloudMonitor V1
+# Architecture — CloudMonitor
 
 ## 1. Overview
 
 CloudMonitor is a long-running service that periodically checks a set of
 HTTP targets, records the outcome of each check, and notifies a Telegram
 chat when a target changes state (UP → DOWN or DOWN → UP).
+
+It **optionally** monitors Prometheus `/metrics` endpoints (e.g., from a
+reverse proxy like Nginx, Traefik, or Caddy) for 5xx error rates, alerting
+when the error delta exceeds a configured threshold.
 
 The system is intentionally small, dependency-light, and built on the Go
 standard library wherever possible. It is designed to run as a single
@@ -19,22 +22,21 @@ process on a small VPS under systemd.
                       │
                       │ wires dependencies
                       ▼
-               ┌───────────────┐
-               │   scheduler   │
-               └───────┬───────┘
-                       │ every N seconds
-                       ▼
-               ┌───────────────┐
-               │    checker    │  (parallel, goroutines)
-               └───────┬───────┘
-                       │ produces domain.Result
-                       ▼
-         ┌─────────────┴─────────────┐
-         ▼                           ▼
- ┌───────────────┐           ┌───────────────┐
- │    storage    │           │   notifier    │
- │   (SQLite)    │           │  (Telegram)   │
- └───────────────┘           └───────────────┘
+         ┌────────────┴────────────┐
+         ▼                         ▼
+┌─────────────────┐       ┌─────────────────┐
+│   scheduler     │       │  metricsChecker │  (separate goroutine)
+│  (HTTP targets) │       │  (Prometheus)   │
+└────────┬────────┘       └────────┬────────┘
+         │                         │
+         │ produces domain.Result  │ produces domain.Result
+         ▼                         ▼
+ ┌────────────────────────────────────────┐
+ │              onResult                  │
+ │  • slog.Info                           │
+ │  • storage.Save                        │
+ │  • notifier.Notify (Telegram)          │
+ └────────────────────────────────────────┘
 ```
 
 ## 2. Design Principles
@@ -62,15 +64,16 @@ process on a small VPS under systemd.
 
 ## 3. Component Responsibilities
 
-| Package              | Responsibility                                                     | Depends on                                     |
-| -------------------- | ------------------------------------------------------------------ | ---------------------------------------------- |
-| `cmd/monitor`        | Read config, wire dependencies, start scheduler, handle signals    | all internal packages                          |
-| `internal/domain`    | Shared types: `Target`, `Result`, `Status`                         | nothing                                        |
-| `internal/config`    | Load and validate `config.yaml`                                    | `gopkg.in/yaml.v3`, `domain`                   |
-| `internal/checker`   | Perform HTTP checks in parallel, measure latency, produce `Result` | `net/http`, `context`, `domain`                |
-| `internal/storage`   | Persist `Result` rows to SQLite, run migrations                    | `database/sql`, `modernc.org/sqlite`, `domain` |
-| `internal/notifier`  | Send Telegram messages on state transitions                        | Telegram Bot API, `domain`                     |
-| `internal/scheduler` | Trigger checks on a fixed interval, forward results                | `context`, `time`, `checker`, `domain`         |
+| Package               | Responsibility                                                        | Depends on                                           |
+| --------------------- | --------------------------------------------------------------------- | ---------------------------------------------------- |
+| `cmd/monitor`         | Read config, wire dependencies, start scheduler + metrics, signals    | all internal packages                                |
+| `internal/domain`     | Shared types: `Target`, `Result`, `Status`                            | nothing                                              |
+| `internal/config`     | Load and validate `config.yaml`                                       | `gopkg.in/yaml.v3`, `domain`                         |
+| `internal/checker`    | Perform HTTP checks in parallel, measure latency, produce `Result`    | `net/http`, `context`, `domain`                      |
+| `internal/metrics`    | Fetch Prometheus `/metrics`, parse 5xx counters, compute deltas, alert | `net/http`, `context`, `domain`, `notifier`          |
+| `internal/storage`    | Persist `Result` rows to SQLite, run migrations                       | `database/sql`, `modernc.org/sqlite`, `domain`       |
+| `internal/notifier`   | Send Telegram messages on state transitions                           | Telegram Bot API, `domain`                           |
+| `internal/scheduler`  | Trigger HTTP checks on a fixed interval, forward results              | `context`, `time`, `checker`, `domain`               |
 
 ## 4. Domain Model
 
@@ -185,6 +188,14 @@ telegram:
   bot_token: "REPLACE_ME"
   chat_id: "REPLACE_ME"
 
+# Optional: Prometheus metrics monitoring for 5xx error rates
+metrics:
+  enabled: false
+  url: "http://localhost:9090/metrics"
+  threshold_count: 10
+  # threshold_percent: 5.0  # Reserved for future use
+  alert_cooldown_seconds: 300
+
 targets:
   - name: "Example"
     url: "https://example.com"
@@ -192,11 +203,71 @@ targets:
     url: "https://google.com"
 ```
 
+| Key | Description |
+|-----|-------------|
+| `check_interval_seconds` | Interval between check passes (both HTTP and metrics) |
+| `request_timeout_seconds` | HTTP request timeout for both checkers |
+| `telegram.enabled` | Enable Telegram notifications |
+| `telegram.bot_token` | Bot token from BotFather |
+| `telegram.chat_id` | Target chat ID for alerts |
+| `metrics.enabled` | Enable Prometheus metrics monitoring |
+| `metrics.url` | Prometheus `/metrics` endpoint URL |
+| `metrics.threshold_count` | Alert when 5xx delta exceeds this count per interval |
+| `metrics.threshold_percent` | Reserved for future percentage-based threshold |
+| `metrics.alert_cooldown_seconds` | Minimum seconds between repeated alerts (anti-spam) |
+
 A `config.example.yaml` is committed. The real `config.yaml` is gitignored.
 
-## 9. Concurrency Model
+## 9. Metrics Checker (`internal/metrics`)
 
-* The scheduler runs one check pass at a time.
+The metrics checker is an optional component that fetches a Prometheus
+`/metrics` endpoint, parses 5xx HTTP error counters, and alerts when the
+delta exceeds a threshold.
+
+### 9.1 Responsibilities
+
+* Fetch metrics from configured URL on the same interval as HTTP checks
+* Parse Prometheus text format, extracting counters matching 5xx patterns:
+  - Metric names containing `5xx`, `500`, `502`, `503`, `504`
+  - Labels containing `status="5xx"` or `code="500"` etc.
+  - Common reverse-proxy metric names (`http_requests_total`, `nginx_http_requests_total`, etc.)
+* Compute delta since last check for each counter, handling counter resets
+  (service restarts) gracefully — negative deltas are treated as zero
+* Sum deltas across all matched counters; if total ≥ `threshold_count`,
+  emit a `DOWN` result with alert details
+* Anti-spam: respect `alert_cooldown_seconds` between repeated alerts
+* Recovery: when delta drops below threshold, emit a `UP` result with recovery message
+* Reuse existing `domain.Result`, `Store`, and `Notifier` — no schema changes
+
+### 9.2 Implementation Details
+
+* Runs in a separate goroutine from `main.go`, sharing the same check interval
+* Uses its own `http.Client` with the configured request timeout
+* Maintains in-memory state: `lastCounters`, `lastAlert`, `lastStatus`
+* Produces `domain.Result` with `TargetName="metrics-5xx"` and details in `Error` field
+* Results flow through the same `onResult` callback: log → save → notify
+
+### 9.3 Prometheus Parsing
+
+The parser handles the standard Prometheus text format:
+```
+metric_name{label="value"} 123.45
+```
+- Ignores comment lines (`# HELP`, `# TYPE`) and empty lines
+- Extracts metric name and labels from `metric_name{labels}`
+- Parses the numeric value (counter)
+- Filters for 5xx-related counters using heuristic patterns
+
+### 9.4 Counter Reset Handling
+
+When a monitored service restarts, its Prometheus counters reset to zero.
+The delta calculation detects this (`current < last`) and treats the delta
+as zero for that counter, updating the baseline to the new value. This
+prevents massive false-positive spikes on restart.
+
+## 11. Concurrency Model
+
+* The scheduler runs one HTTP check pass at a time.
 * Inside a pass, `checker.CheckAll` spawns one goroutine per target.
 * Results are collected through a buffered channel sized to `len(targets)`,
   so no goroutine blocks waiting for a reader.
@@ -205,8 +276,10 @@ A `config.example.yaml` is committed. The real `config.yaml` is gitignored.
   in-flight requests instead of leaving them hanging until timeout.
 * `http.Client.Timeout` is a second safety net for requests that ignore
   context cancellation.
+* The metrics checker runs in its own goroutine on the same interval,
+  using a separate `http.Client` and independent state.
 
-## 10. Error Handling
+## 12. Error Handling
 
 * Errors during startup (config, DB, Telegram) → log and `os.Exit(1)`.
 * Errors during a check (timeout, DNS, TLS) → captured in `Result.Error`,
@@ -216,19 +289,25 @@ A `config.example.yaml` is committed. The real `config.yaml` is gitignored.
 * No `panic` in production paths. Panics are reserved for programmer errors
   (invariants that should never break).
 
-## 11. Observability
+## 13. Observability
 
-* Structured logging with `log/slog` (text handler to stdout in V1).
+* Structured logging with `log/slog` (text handler to stdout).
 
-* Every check emits one log line:
+* Every HTTP check emits one log line:
 
   `msg=check target=Example status=UP latency_ms=123 status_code=200`
 
-* Every state transition emits a log line and a Telegram message.
+* Every metrics check emits one log line:
 
-* No metrics endpoint in V1 (planned for V2, see `roadmap.md`).
+  `msg=metrics check target=metrics-5xx status=UP latency_ms=45 status_code=200`
 
-## 12. Anti-Spam Alert Logic
+* Every state transition (HTTP or metrics) emits a log line and a Telegram message.
+
+* No metrics endpoint (planned for V2, see `roadmap.md`).
+
+## 15. Anti-Spam Alert Logic
+
+### 15.1 HTTP Checks (Notifier)
 
 The notifier keeps an in-memory map keyed by URL storing the last known
 status. A message is sent only when the status differs from the last known
@@ -238,21 +317,32 @@ message per check cycle.
 The map is process-local. On restart, the first check for each target will
 always emit a notification, which is acceptable for V1.
 
-## 13. Testing Strategy
+### 15.2 Metrics Checks (MetricsChecker)
+
+The metrics checker maintains its own anti-spam state keyed by `"metrics-5xx"`:
+
+* **Cooldown**: Respects `metrics.alert_cooldown_seconds` between repeated alerts
+* **State tracking**: Tracks whether currently in alerting or normal state
+* **Recovery notification**: Sends a recovery message when 5xx delta drops below threshold
+* **Process-local**: State resets on process restart (first check after restart will alert if threshold exceeded)
+
+## 16. Testing Strategy
 
 * **Unit tests** for `checker` using `httptest.NewServer` to simulate
   UP, DOWN, timeout, and slow responses.
+* **Unit tests** for `metrics` using `httptest.NewServer` to simulate
+  Prometheus metrics endpoints with various 5xx counter patterns,
+  counter resets, threshold triggering, cooldown, and recovery.
 * **Unit tests** for `storage` using an in-memory SQLite (`:memory:`)
   so no file is created during test runs.
 * **Unit tests** for `notifier` with a fake `Notifier` implementation
   that records messages instead of sending them.
 * **Scheduler tests** use a short interval (10ms) and assert results
   are forwarded.
-* No integration tests in V1. No mocks framework — hand-written fakes
-  only.
+* No integration tests. No mocks framework — hand-written fakes only.
 * Target coverage: 70% on `internal/`.
 
-## 14. Makefile Targets
+## 17. Makefile Targets
 
 | Target       | Action                                  |
 | ------------ | --------------------------------------- |
@@ -261,8 +351,9 @@ always emit a notification, which is acceptable for V1.
 | `make test`  | `go test ./...`                         |
 | `make lint`  | `golangci-lint run`                     |
 | `make tidy`  | `go mod tidy`                           |
+| `make clean` | `rm -rf bin/ cloudmonitor.db`           |
 
-## 15. Technical Decisions
+## 18. Technical Decisions
 
 | Decision            | Choice                          | Reason                                                                           | Trade-off                                               |
 | ------------------- | ------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------- |
@@ -292,6 +383,9 @@ cloudmonitor/
 │   ├── checker/
 │   │   ├── checker.go
 │   │   └── checker_test.go
+│   ├── metrics/
+│   │   ├── metrics.go
+│   │   └── metrics_test.go
 │   ├── storage/
 │   │   ├── sqlite.go
 │   │   ├── migrate.go
@@ -313,11 +407,12 @@ cloudmonitor/
 ├── docs/
 │   ├── architecture.md
 │   ├── scope.md
-│   └── roadmap.md
+│   ├── roadmap.md
+│   └── postmortem.md
 └── README.md
 ```
 
-## 17. Extension Points
+## 20. Extension Points
 
 * **Swap SQLite for Postgres.** Add `internal/storage/postgres.go`, keep
   the `Store` interface unchanged, choose the implementation in `main`.
@@ -334,7 +429,11 @@ cloudmonitor/
 * **Distributed monitoring.** Replace the in-process scheduler with a queue
   such as Redis and run multiple workers.
 
-## 18. Deployment
+* **Add new metrics sources.** Implement additional checkers (e.g., for
+  different metric formats or sources) that produce `domain.Result` and
+  wire them in `main` alongside the existing metrics checker.
+
+## 21. Deployment
 
 Target: single VPS (Debian 12 or Ubuntu 24.04).
 
@@ -387,7 +486,7 @@ Steps:
    journalctl -u cloudmonitor -f
    ```
 
-## 19. Non-Goals for V1
+## 22. Non-Goals
 
 * Multi-tenant authentication and billing.
 * Distributed monitoring across regions.
@@ -395,9 +494,9 @@ Steps:
 * Alert escalation policies.
 * Public status page.
 
-These are explicitly out of scope in V1. See `scope.md`.
+These are explicitly out of scope for V1. See `scope.md`.
 
-## 20. Runtime Requirements
+## 23. Runtime Requirements
 
 * Linux (or any OS with a Go toolchain for local development).
 * Go 1.22+ for building.

@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Nothing yet.
 
+## [1.1.0] - 2026-12-09
+
+### Added
+
+- **Prometheus 5xx Metrics Monitoring** (optional): New `internal/metrics` package with `MetricsChecker` to fetch and parse `/metrics` endpoints for 5xx HTTP error rates.
+- Configuration schema extension: `metrics` section in `config.yaml`/`config.example.yaml` with `enabled`, `url`, `threshold_count`, `threshold_percent` (reserved), and `alert_cooldown_seconds`.
+- Counter reset handling: detects service restarts (counter resets to zero) and treats negative deltas as zero to prevent false-positive alert spikes.
+- Threshold-based alerting: triggers `DOWN` when 5xx delta exceeds `threshold_count` per interval.
+- Anti-spam cooldown: respects `alert_cooldown_seconds` between repeated alerts.
+- Recovery notifications: emits `UP` with recovery message when 5xx delta drops below threshold.
+- Integration in `main.go`: metrics checker runs in a separate goroutine on the same interval, reusing existing `domain.Result`, `Store`, and `Notifier` — no schema changes.
+- 12 unit tests for `internal/metrics` covering Prometheus parsing, delta calculation, counter resets, threshold triggering, cooldown, recovery, and error handling.
+- Documentation updates: `README.md`, `docs/architecture.md`, `docs/deployment.md`, `docs/scope.md`, `docs/roadmap.md`, `docs/postmortem.md`.
+
+### Changed
+
+- `README.md`: Added metrics feature to features list, updated config examples, added `internal/metrics` to project layout.
+- `docs/architecture.md`: Added metrics checker to architecture diagram, component responsibilities, configuration reference, new sections for metrics implementation, concurrency model, observability, anti-spam, testing strategy, directory layout, and extension points.
+- `docs/deployment.md`: Added example config with metrics monitoring.
+- `docs/scope.md`: Added metrics enhancement section under "In Scope (V1 + Enhancements)".
+- `docs/roadmap.md`: Updated to show V1 phases completed and metrics enhancement delivered.
+- `docs/postmortem.md`: Added addendum documenting the metrics enhancement.
+
 ## [1.0.0] - 2026-10-04
 
 First stable release of CloudMonitor V1.
