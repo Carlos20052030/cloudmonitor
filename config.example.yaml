@@ -5,6 +5,18 @@ telegram:
   enabled: false
   # The bot token and chat ID must be set in the .env file (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)
 
+# Optional: Prometheus metrics monitoring for 5xx error rates
+# Enable by setting metrics.enabled: true and configuring the endpoint
+metrics:
+  enabled: false
+  url: "http://localhost:9090/metrics"
+  # Threshold for 5xx errors: alert when count exceeds this value in the interval
+  threshold_count: 10
+  # Optional: alert when 5xx percentage exceeds this value (0-100)
+  # threshold_percent: 5.0
+  # Cooldown between alerts in seconds (anti-spam)
+  alert_cooldown_seconds: 300
+
 targets:
   - name: "Example"
     url: "https://example.com"

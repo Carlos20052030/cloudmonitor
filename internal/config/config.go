@@ -17,10 +17,19 @@ type Telegram struct {
 	ChatID   string `yaml:"chat_id"`
 }
 
+type Metrics struct {
+	Enabled              bool    `yaml:"enabled"`
+	URL                  string  `yaml:"url"`
+	ThresholdCount       int     `yaml:"threshold_count"`
+	ThresholdPercent     float64 `yaml:"threshold_percent"`
+	AlertCooldownSeconds int     `yaml:"alert_cooldown_seconds"`
+}
+
 type Config struct {
 	CheckIntervalSeconds  int      `yaml:"check_interval_seconds"`
 	RequestTimeoutSeconds int      `yaml:"request_timeout_seconds"`
 	Telegram              Telegram `yaml:"telegram"`
+	Metrics               Metrics  `yaml:"metrics"`
 	Targets               []Target `yaml:"targets"`
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/Carlos20052030/cloudmonitor/internal/checker"
 	"github.com/Carlos20052030/cloudmonitor/internal/config"
 	"github.com/Carlos20052030/cloudmonitor/internal/domain"
+	"github.com/Carlos20052030/cloudmonitor/internal/metrics"
 	"github.com/Carlos20052030/cloudmonitor/internal/notifier"
 	"github.com/Carlos20052030/cloudmonitor/internal/scheduler"
 	"github.com/Carlos20052030/cloudmonitor/internal/storage"
@@ -88,10 +89,63 @@ func main() {
 	interval := time.Duration(cfg.CheckIntervalSeconds) * time.Second
 	sched := scheduler.New(c, interval, targets, onResult)
 
+	// Optional: Metrics checker for 5xx error rates
+	var metricsChecker *metrics.MetricsChecker
+	if cfg.Metrics.Enabled {
+		metricsChecker = metrics.NewMetricsChecker(metrics.MetricsConfig{
+			URL:                  cfg.Metrics.URL,
+			ThresholdCount:       cfg.Metrics.ThresholdCount,
+			ThresholdPercent:     cfg.Metrics.ThresholdPercent,
+			AlertCooldownSeconds: cfg.Metrics.AlertCooldownSeconds,
+			RequestTimeout:       time.Duration(cfg.RequestTimeoutSeconds) * time.Second,
+		})
+		slog.Info("metrics monitoring enabled", "url", cfg.Metrics.URL, "threshold_count", cfg.Metrics.ThresholdCount)
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	slog.Info("monitor starting", "targets", len(targets), "interval", interval)
+	slog.Info("monitor starting", "targets", len(targets), "interval", interval, "metrics_enabled", cfg.Metrics.Enabled)
+
+	// Run metrics checker in a separate goroutine if enabled
+	if metricsChecker != nil {
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+
+			// Run immediately
+			checkMetrics(ctx, metricsChecker, store, tg)
+
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					checkMetrics(ctx, metricsChecker, store, tg)
+				}
+			}
+		}()
+	}
+
 	sched.Run(ctx)
 	slog.Info("monitor stopped")
+}
+
+func checkMetrics(ctx context.Context, mc *metrics.MetricsChecker, store Store, tg notifier.Notifier) {
+	r := mc.Check(ctx)
+	slog.Info("metrics check",
+		"target", r.TargetName,
+		"status", r.Status,
+		"status_code", r.StatusCode,
+		"latency_ms", r.LatencyMS,
+	)
+	if r.Error != "" {
+		slog.Info("metrics alert", "details", r.Error)
+	}
+	if err := store.Save(context.Background(), r); err != nil {
+		slog.Error("metrics save", "err", err)
+	}
+	if tg != nil {
+		tg.Notify(r)
+	}
 }
