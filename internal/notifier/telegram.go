@@ -3,6 +3,7 @@ package notifier
 import (
 	"fmt"
 	"log/slog"
+	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
@@ -63,7 +64,24 @@ func (t *Telegram) Notify(r domain.Result) {
 	}
 
 	m := tgbotapi.NewMessage(t.chatID, msg)
-	if _, err := t.bot.Send(m); err != nil {
+	if err := t.sendWithRetry(&m); err != nil {
 		slog.Error("telegram send", "err", err, "target", r.TargetName)
 	}
+}
+
+// sendWithRetry attempts to send the message up to 3 times with exponential backoff.
+func (t *Telegram) sendWithRetry(m *tgbotapi.MessageConfig) error {
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if attempt > 1 {
+			backoff := time.Duration(attempt*attempt) * 500 * time.Millisecond
+			slog.Info("telegram retry", "attempt", attempt, "backoff", backoff)
+			time.Sleep(backoff)
+		}
+		_, err = t.bot.Send(*m)
+		if err == nil {
+			return nil
+		}
+	}
+	return err
 }

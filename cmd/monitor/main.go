@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -104,6 +105,36 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	// Dedicated HTTP health server with graceful shutdown
+	srv := &http.Server{
+		Addr:           "127.0.0.1:8085",
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"status":"healthy"}`))
+		}),
+	}
+
+	go func() {
+		slog.Info("starting health endpoint", "addr", "127.0.0.1:8085")
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("health endpoint", "err", err)
+		}
+	}()
+
+	// Graceful shutdown on signal
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutdownCancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			slog.Error("health endpoint shutdown error", "err", err)
+		} else {
+			slog.Info("health endpoint stopped gracefully")
+		}
+	}()
 
 	slog.Info("monitor starting", "targets", len(targets), "interval", interval, "metrics_enabled", cfg.Metrics.Enabled)
 
