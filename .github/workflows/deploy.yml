@@ -60,7 +60,6 @@ jobs:
           script: |
             set -e
             cd /home/carlos/cloudmonitor-app
-            git pull origin main
             chmod +x /home/carlos/cloudmonitor-app/cloudmonitor.new && mv /home/carlos/cloudmonitor-app/cloudmonitor.new /home/carlos/cloudmonitor-app/cloudmonitor
             sudo systemctl restart cloudmonitor
 
