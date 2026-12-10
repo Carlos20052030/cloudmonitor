@@ -46,7 +46,7 @@ jobs:
             fi
             cd /home/carlos/cloudmonitor-app
             git pull origin main
-            go build -o /home/carlos/cloudmonitor-app/bin/monitor ./cmd/monitor
+            go build -o /home/carlos/cloudmonitor-app/cloudmonitor.new ./cmd/monitor && mv /home/carlos/cloudmonitor-app/cloudmonitor.new /home/carlos/cloudmonitor-app/cloudmonitor
             sudo systemctl restart cloudmonitor
 
       - name: Deploy setup-sudoers script to VPS
