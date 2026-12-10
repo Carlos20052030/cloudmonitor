@@ -22,7 +22,7 @@ It runs 24/7 on a Linux VPS with zero external dependencies.
 - **Prometheus 5xx Monitoring (Optional):** Fetch and parse `/metrics` endpoints, calculate 5xx error deltas, alert on thresholds, handle counter resets on service restarts, and respect cooldown periods.
 - **Smart Alerting:** Telegram notifications are sent *only* on state transitions (anti-spam) for both HTTP checks and metrics alerts.
 - **Persistent History:** SQLite storage with indexed queries for uptime history and latency tracking.
-- **Zero Framework:** Pure standard library `net/http`, `database/sql`, and `log/slog`.
+- **Lightweight:** Uses Go stdlib for core logic plus minimal vetted dependencies (`yaml`, `sqlite`, `telegram bot API`).
 - **Graceful Shutdown:** In-flight checks finish before the process exits (handles `SIGINT`/`SIGTERM`).
 - **Deployable:** Designed to run under `systemd` on a Linux VPS.
 
@@ -30,10 +30,11 @@ It runs 24/7 on a Linux VPS with zero external dependencies.
 
 | Layer | Choice |
 |---|---|
-| Language | Go 1.27 |
+| Language | Go 1.27+ |
 | HTTP | `net/http` (stdlib) |
 | Database | SQLite (`modernc.org/sqlite`) |
 | Logging | `log/slog` (structured) |
+| Config | YAML (`gopkg.in/yaml.v3`) |
 | Migrations | Embedded `.sql` files (`//go:embed`) |
 
 ## Quick Start
