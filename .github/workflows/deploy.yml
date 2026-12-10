@@ -14,7 +14,11 @@ jobs:
         with:
           go-version: '1.27'
       - name: Build
-        run: go build ./...
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o cloudmonitor ./cmd/monitor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloudmonitor-binary
+          path: cloudmonitor
 
   gosec:
     runs-on: ubuntu-latest
@@ -33,6 +37,20 @@ jobs:
     if: success()
     runs-on: ubuntu-latest
     steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cloudmonitor-binary
+
+      - name: Copy binary to VPS via SCP
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          source: cloudmonitor
+          target: /home/carlos/cloudmonitor-app/cloudmonitor.new
+
       - name: Deploy to VPS via SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
@@ -40,13 +58,10 @@ jobs:
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
-            # Install Go if not present
-            if ! command -v go &> /dev/null; then
-              sudo apt-get update && sudo apt-get install -y golang-go
-            fi
+            set -e
             cd /home/carlos/cloudmonitor-app
             git pull origin main
-            go build -o /home/carlos/cloudmonitor-app/cloudmonitor.new ./cmd/monitor && mv /home/carlos/cloudmonitor-app/cloudmonitor.new /home/carlos/cloudmonitor-app/cloudmonitor
+            chmod +x /home/carlos/cloudmonitor-app/cloudmonitor.new && mv /home/carlos/cloudmonitor-app/cloudmonitor.new /home/carlos/cloudmonitor-app/cloudmonitor
             sudo systemctl restart cloudmonitor
 
       - name: Deploy setup-sudoers script to VPS
