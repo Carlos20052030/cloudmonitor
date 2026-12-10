@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
@@ -24,6 +25,7 @@ import (
 type Store interface {
 	Save(ctx context.Context, r domain.Result) error
 	Close() error
+	StatusUptime(ctx context.Context, targetName string) (string, int64, float64, error)
 }
 
 func main() {
@@ -106,14 +108,55 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	// Dedicated HTTP health server with graceful shutdown
+	// Dedicated HTTP health and status server with graceful shutdown
 	srv := &http.Server{
 		Addr:           "127.0.0.1:8085",
 		ReadHeaderTimeout: 5 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"status":"healthy"}`))
+
+			// Handle only GET methods; return 405 Method Not Allowed otherwise
+			if r.Method != http.MethodGet {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				w.Write([]byte(`{"error":"method not allowed, use GET"}`))
+				return
+			}
+
+			switch r.URL.Path {
+			case "/health":
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(`{"status":"healthy"}`))
+
+			case "/status":
+				// Collect status and uptime for all configured targets
+				services := make(map[string]map[string]interface{})
+				for _, t := range cfg.Targets {
+					lastStatus, lastLatencyMS, uptime, err := store.StatusUptime(context.Background(), t.Name)
+					if err != nil {
+						slog.Error("status uptime", "target", t.Name, "err", err)
+						continue
+					}
+					services[t.Name] = map[string]interface{}{
+						"last_status":    lastStatus,
+						"last_latency_ms": lastLatencyMS,
+						"uptime_24h_percent": uptime,
+					}
+				}
+
+				// Build response with query timestamp
+				resp := map[string]interface{}{
+					"timestamp": time.Now().Format(time.RFC3339),
+					"services":  services,
+				}
+				data, _ := json.Marshal(resp)
+
+				w.WriteHeader(http.StatusOK)
+				w.Write(data)
+
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				w.Write([]byte(`{"error":"not found"}`))
+			}
 		}),
 	}
 

@@ -41,6 +41,49 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// StatusUptime returns the last check record and the uptime percentage
+// (percentage of UP checks) for the given target in the last 24 hours.
+// The provided context.Context is respected for cancellation/deadlines.
+func (s *Store) StatusUptime(ctx context.Context, targetName string) (string, int64, float64, error) {
+	// Query the last (most recent) check for this target
+	var status string
+	var latencyMS int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT status, latency_ms
+		FROM checks
+		WHERE target_name = ?
+		ORDER BY checked_at DESC
+		LIMIT 1
+	`, targetName).Scan(&status, &latencyMS)
+	if err != nil {
+		return "", 0, 0, err
+	}
+
+	// Calculate uptime: percentage of UP checks in the last 24 hours
+	now := time.Now()
+	twentyFourAgo := now.Add(-24 * time.Hour)
+
+	var upCount, totalCount int
+	err = s.db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(CASE WHEN status = 'UP' THEN 1 END),
+			COUNT(*)
+		FROM checks
+		WHERE target_name = ?
+		  AND checked_at >= ?
+`, targetName, twentyFourAgo).Scan(&upCount, &totalCount)
+	if err != nil {
+		return "", 0, 0, err
+	}
+
+	var uptimePercent float64
+	if totalCount > 0 {
+		uptimePercent = float64(upCount) / float64(totalCount) * 100
+	}
+
+	return status, latencyMS, uptimePercent, nil
+}
+
 type CheckRecord struct {
 	ID         int64
 	TargetName string

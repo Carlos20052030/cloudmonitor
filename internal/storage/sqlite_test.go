@@ -106,3 +106,86 @@ func TestRecentChecks(t *testing.T) {
 		t.Fatalf("expected third latency 20, got %d", got[2].LatencyMS)
 	}
 }
+
+func TestStatusUptime_LastCheckAndUptime(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	now := time.Now()
+
+	// Save 3 UP checks and 1 DOWN check within the last 24h
+	for i, status := range []domain.Status{domain.StatusUP, domain.StatusUP, domain.StatusUP, domain.StatusDOWN} {
+		r := domain.Result{
+			TargetName: "example",
+			URL:        "https://example.com",
+			Status:     status,
+			StatusCode: 200,
+			LatencyMS:  50,
+			Error:      "",
+			CheckedAt:  now.Add(time.Duration(i) * time.Second),
+		}
+		if err := s.Save(context.Background(), r); err != nil {
+			t.Fatalf("failed to save: %v", err)
+		}
+	}
+
+	lastStatus, lastLatencyMS, uptime, err := s.StatusUptime(context.Background(), "example")
+	if err != nil {
+		t.Fatalf("failed to query status uptime: %v", err)
+	}
+
+	// Check that we got the last (most recent) check - it should be the DOWN one since it was saved last
+	if lastStatus != "DOWN" {
+		t.Fatalf("expected last status DOWN, got '%s'", lastStatus)
+	}
+	if lastLatencyMS != 50 {
+		t.Fatalf("expected last latency 50, got %d", lastLatencyMS)
+	}
+
+	// Uptime should be 75% (3 UP out of 4 total checks in last 24h)
+	expectedUptime := 75.0
+	if uptime != expectedUptime {
+		t.Fatalf("expected uptime %.1f%%, got %.1f%%", expectedUptime, uptime)
+	}
+}
+
+func TestStatusUptime_NoChecksIn24h(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	// Save checks older than 24h
+	now := time.Now()
+	oldCheck := now.Add(-48 * time.Hour)
+	r := domain.Result{
+		TargetName: "old-target",
+		URL:        "https://old-example.com",
+		Status:     domain.StatusUP,
+		StatusCode: 200,
+		LatencyMS:  30,
+		CheckedAt:  oldCheck,
+	}
+	if err := s.Save(context.Background(), r); err != nil {
+		t.Fatalf("failed to save: %v", err)
+	}
+
+	lastStatus, _, uptime, err := s.StatusUptime(context.Background(), "old-target")
+	if err != nil {
+		t.Fatalf("failed to query status uptime: %v", err)
+	}
+
+	// No checks in the last 24h: uptime should be 0
+	if uptime != 0 {
+		t.Fatalf("expected uptime 0%% when no checks in last 24h, got %.1f%%", uptime)
+	}
+	// Last check should still be returned - status should be UP since that's the only check
+	if lastStatus != "UP" {
+		t.Fatalf("expected last status UP, got '%s'", lastStatus)
+	}
+}
+
