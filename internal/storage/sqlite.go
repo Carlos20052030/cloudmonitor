@@ -20,6 +20,22 @@ func New(path string) (*Store, error) {
 		return nil, err
 	}
 
+	// Configure SQLite to prevent SQLITE_BUSY errors:
+	// - PRAGMA journal_mode=WAL: Write-Ahead Logging for concurrent read/write
+	// - PRAGMA busy_timeout=5000: Wait up to 5s when database is locked
+	// - SetMaxOpenConns(1): Serialize writes in the same process
+	_, err = db.Exec("PRAGMA journal_mode=WAL")
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	_, err = db.Exec("PRAGMA busy_timeout=5000")
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+
 	if err := migrate(db); err != nil {
 		_ = db.Close()
 		return nil, err
