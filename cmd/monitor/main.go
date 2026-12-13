@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -133,8 +135,15 @@ func main() {
 				for _, t := range cfg.Targets {
 					lastStatus, lastLatencyMS, uptime, err := store.StatusUptime(context.Background(), t.Name)
 					if err != nil {
-						slog.Error("status uptime", "target", t.Name, "err", err)
-						continue
+						if errors.Is(err, sql.ErrNoRows) {
+							// Target has no checks yet; use safe default/zero values
+							lastStatus = ""
+							lastLatencyMS = 0
+							uptime = 0
+						} else {
+							slog.Error("status uptime", "target", t.Name, "err", err)
+							continue
+						}
 					}
 					services[t.Name] = map[string]interface{}{
 						"last_status":    lastStatus,
