@@ -11,22 +11,12 @@ export PATH=$PATH:/usr/bin:/usr/local/bin:/usr/sbin
 # Configuration
 LOG_FILE="/home/carlos/scripts/auto-heal.log"
 
-# Extract Telegram credentials from config.yaml
-CONFIG_FILE="/home/carlos/cloudmonitor-app/config.yaml"
-export TELEGRAM_BOT_TOKEN=$(grep -i 'bot_token' $CONFIG_FILE | awk -F': ' '{print $2}' | tr -d '"' | xargs)
-export TELEGRAM_CHAT_ID=$(grep -i 'chat_id' $CONFIG_FILE | awk -F': ' '{print $2}' | tr -d '"' | xargs)
+# Log rotation: if LOG_FILE exists and is > 5MB, keep only last 2000 lines
+if [ -f "$LOG_FILE" ] && [ $(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0) -gt 5242880 ]; then
+    tail -n 2000 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv "${LOG_FILE}.tmp" "$LOG_FILE"
+fi
 
-# Debug: log if Telegram vars are loaded (without exposing values)
-log_message "DEBUG" "Telegram vars loaded: BOT_TOKEN=${TELEGRAM_BOT_TOKEN:+yes}, CHAT_ID=${TELEGRAM_CHAT_ID:+yes}"
-
-# Container configurations: name -> working directory
-declare -A CONTAINERS=(
-    ["bookmarks-api-api-1"]="/home/carlos/bookmarks-api"
-    ["webhook-dispatcher-dispatcher-1"]="/home/carlos/webhook-dispatcher"
-    ["reverse-proxy"]="/home/carlos/reverse-proxy"
-)
-
-# Ensure log file exists
+# Ensure log file exists (mkdir and touch)
 mkdir -p "$(dirname "$LOG_FILE")"
 touch "$LOG_FILE"
 
@@ -38,6 +28,22 @@ log_message() {
     timestamp=$(date '+%Y-%m-%d %H:%M:%S')
     echo "[$timestamp] [$level] $message" | tee -a "$LOG_FILE"
 }
+
+# Extract Telegram credentials from config.yaml
+CONFIG_FILE="/home/carlos/cloudmonitor-app/config.yaml"
+export TELEGRAM_BOT_TOKEN=$(grep -i 'bot_token' $CONFIG_FILE | awk -F': ' '{print $2}' | tr -d '"' | xargs)
+export TELEGRAM_CHAT_ID=$(grep -i 'chat_id' $CONFIG_FILE | awk -F': ' '{print $2}' | tr -d '"' | xargs)
+
+# Debug: log if Telegram vars are loaded (without exposing values)
+# This line must come AFTER the log_message() function definition
+log_message "DEBUG" "Telegram vars loaded: BOT_TOKEN=${TELEGRAM_BOT_TOKEN:+yes}, CHAT_ID=${TELEGRAM_CHAT_ID:+yes}"
+
+# Container configurations: name -> working directory
+declare -A CONTAINERS=(
+    ["bookmarks-api-api-1"]="/home/carlos/bookmarks-api"
+    ["webhook-dispatcher-dispatcher-1"]="/home/carlos/webhook-dispatcher"
+    ["reverse-proxy"]="/home/carlos/reverse-proxy"
+)
 
 # Function to send Telegram notification
 send_telegram_notification() {

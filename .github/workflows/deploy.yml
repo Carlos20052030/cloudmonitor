@@ -42,13 +42,16 @@ jobs:
         with:
           name: cloudmonitor-binary
 
+      - name: Copy .new binary artifact
+        run: cp cloudmonitor cloudmonitor.new
+
       - name: Copy binary to VPS via SCP
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          source: cloudmonitor
+          source: cloudmonitor.new
           target: /home/carlos/cloudmonitor-app
 
       - name: Deploy to VPS via SSH
@@ -59,42 +62,37 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
             set -e
-            cd /home/carlos/cloudmonitor-app
-            if [ -d /home/carlos/cloudmonitor-app/cloudmonitor.new ]; then
-              mv /home/carlos/cloudmonitor-app/cloudmonitor.new/cloudmonitor /home/carlos/cloudmonitor-app/cloudmonitor
-              rmdir /home/carlos/cloudmonitor-app/cloudmonitor.new
-            fi
-            chmod +x /home/carlos/cloudmonitor-app/cloudmonitor
+            chmod +x /home/carlos/cloudmonitor-app/cloudmonitor.new
+            mv -f /home/carlos/cloudmonitor-app/cloudmonitor.new /home/carlos/cloudmonitor-app/cloudmonitor
             sudo systemctl restart cloudmonitor
+            sudo systemctl is-active --quiet cloudmonitor
 
       - name: Deploy setup-sudoers script to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          source: scripts/setup-sudoers.sh
+          target: /home/carlos/scripts
+          strip_components: 1
+
+      - name: Deploy auto-heal script to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          source: scripts/auto-heal.sh
+          target: /home/carlos/scripts
+          strip_components: 1
+
+      - name: Ensure cron job for auto-heal
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
-            # Copy setup-sudoers script to VPS
-            mkdir -p /home/carlos/scripts
-            cp /home/carlos/cloudmonitor-app/scripts/setup-sudoers.sh /home/carlos/scripts/setup-sudoers.sh
-            chmod +x /home/carlos/scripts/setup-sudoers.sh
-            echo "setup-sudoers.sh deployed. Run manually on VPS with: sudo /home/carlos/scripts/setup-sudoers.sh"
-
-      - name: Deploy auto-heal script and setup cron
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USERNAME }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            # Copy auto-heal script from project to scripts directory
-            mkdir -p /home/carlos/scripts
-            cp /home/carlos/cloudmonitor-app/scripts/auto-heal.sh /home/carlos/scripts/auto-heal.sh
-            chmod +x /home/carlos/scripts/auto-heal.sh
-
-            # Setup cron job for auto-heal (every 2 minutes)
-            # Use crontab for user 'carlos'
-            (crontab -l 2>/dev/null | grep -v "auto-heal.sh"; echo "*/2 * * * * /home/carlos/scripts/auto-heal.sh") | crontab -
-
-            # Verify cron was added
-            crontab -l | grep auto-heal.sh
+            chmod +x /home/carlos/scripts/*.sh
+            ({ crontab -l 2>/dev/null || true; } | grep -v "auto-heal.sh"; echo "*/2 * * * * /home/carlos/scripts/auto-heal.sh") | crontab -
