@@ -57,6 +57,24 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// DeleteOlderThan deletes all check records older than the given cutoff time.
+// It returns the number of rows deleted and any error encountered.
+// The provided context.Context is respected for cancellation/deadlines.
+func (s *Store) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	result, err := s.db.ExecContext(ctx, `
+		DELETE FROM checks
+		WHERE checked_at < ?
+	`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return rows, nil
+}
+
 // StatusUptime returns the last check record and the uptime percentage
 // (percentage of UP checks) for the given target in the last 24 hours.
 // The provided context.Context is respected for cancellation/deadlines.

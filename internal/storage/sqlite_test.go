@@ -189,3 +189,70 @@ func TestStatusUptime_NoChecksIn24h(t *testing.T) {
 	}
 }
 
+func TestDeleteOlderThan(t *testing.T) {
+	s, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	now := time.Now()
+	oldCheck := now.Add(-48 * time.Hour)
+	recentCheck := now.Add(-1 * time.Hour)
+
+	r1 := domain.Result{
+		TargetName: "old-target",
+		URL:        "https://old-example.com",
+		Status:     domain.StatusUP,
+		StatusCode: 200,
+		LatencyMS:  30,
+		CheckedAt:  oldCheck,
+	}
+	r2 := domain.Result{
+		TargetName: "recent-target",
+		URL:        "https://recent-example.com",
+		Status:     domain.StatusDOWN,
+		StatusCode: 500,
+		LatencyMS:  100,
+		CheckedAt:  recentCheck,
+	}
+
+	if err := s.Save(context.Background(), r1); err != nil {
+		t.Fatalf("failed to save old check: %v", err)
+	}
+	if err := s.Save(context.Background(), r2); err != nil {
+		t.Fatalf("failed to save recent check: %v", err)
+	}
+
+	// Delete records older than 24h ago (recentCheck is 1h old, oldCheck is 48h old)
+	// cutoff at 24h should delete only the old one
+	cutoff := now.Add(-24 * time.Hour)
+	deleted, err := s.DeleteOlderThan(context.Background(), cutoff)
+	if err != nil {
+		t.Fatalf("DeleteOlderThan returned error: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("expected 1 row deleted, got %d", deleted)
+	}
+
+	// Verify the recent check still exists
+	_, _, uptime, err := s.StatusUptime(context.Background(), "recent-target")
+	if err != nil {
+		t.Fatalf("failed to query status uptime after delete: %v", err)
+	}
+	if uptime != 0 {
+		t.Fatalf("expected uptime 0%% before any recent checks are deleted, got %.1f%%", uptime)
+	}
+
+	// Verify the recent check's data is preserved after deletion
+	lastStatus, lastLatencyMS, _, err := s.StatusUptime(context.Background(), "recent-target")
+	if err != nil {
+		t.Fatalf("failed to query recent check status after delete: %v", err)
+	}
+	if lastStatus != "DOWN" {
+		t.Fatalf("expected recent check status DOWN, got '%s'", lastStatus)
+	}
+	if lastLatencyMS != 100 {
+		t.Fatalf("expected recent check latency 100ms, got %d", lastLatencyMS)
+	}
+}

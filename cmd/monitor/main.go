@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -110,9 +111,11 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	var wg sync.WaitGroup
+
 	// Dedicated HTTP health and status server with graceful shutdown
 	srv := &http.Server{
-		Addr:           "127.0.0.1:8085",
+		Addr:              "127.0.0.1:8085",
 		ReadHeaderTimeout: 5 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -146,8 +149,8 @@ func main() {
 						}
 					}
 					services[t.Name] = map[string]interface{}{
-						"last_status":    lastStatus,
-						"last_latency_ms": lastLatencyMS,
+						"last_status":        lastStatus,
+						"last_latency_ms":    lastLatencyMS,
 						"uptime_24h_percent": uptime,
 					}
 				}
@@ -177,7 +180,9 @@ func main() {
 	}()
 
 	// Graceful shutdown on signal
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		<-ctx.Done()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutdownCancel()
@@ -192,7 +197,9 @@ func main() {
 
 	// Run metrics checker in a separate goroutine if enabled
 	if metricsChecker != nil {
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 
@@ -210,7 +217,42 @@ func main() {
 		}()
 	}
 
+	// Start HTTP server
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		slog.Info("starting health endpoint", "addr", "127.0.0.1:8085")
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("health endpoint", "err", err)
+		}
+	}()
+
+	// Periodic cleanup: delete records older than 24h every 1h
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				cutoff := time.Now().Add(-24 * time.Hour)
+				deleted, err := store.DeleteOlderThan(ctx, cutoff)
+				if err != nil {
+					if ctx.Err() == nil {
+						slog.Error("periodic cleanup", "err", err)
+					}
+				} else if deleted > 0 {
+					slog.Info("periodic cleanup", "deleted_rows", deleted)
+				}
+			}
+		}
+	}()
+
 	sched.Run(ctx)
+	wg.Wait()
 	slog.Info("monitor stopped")
 }
 
