@@ -94,5 +94,9 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
             mkdir -p /home/carlos/scripts
+            if [ -d /home/carlos/scripts/scripts ]; then
+              mv -f /home/carlos/scripts/scripts/*.sh /home/carlos/scripts/
+              rmdir /home/carlos/scripts/scripts
+            fi
             chmod +x /home/carlos/scripts/*.sh
             ({ crontab -l 2>/dev/null || true; } | grep -v "auto-heal.sh"; echo "*/2 * * * * /home/carlos/scripts/auto-heal.sh") | crontab -
